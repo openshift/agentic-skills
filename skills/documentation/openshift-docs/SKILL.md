@@ -11,6 +11,18 @@ Search and read pre-generated OpenShift Container Platform documentation. Docs a
 
 ## Quick Start
 
+### Access over MCP
+
+When loaded over MCP, use `docs_command` to access the documentation corpus on the
+server. Start with `{"command":"ls","args":[]}` to discover its layout. When
+`DOCS_DIR` points to this repository's `documentation/` directory, use:
+
+- List versions: `{"command":"ls","args":["openshift-docs/docs"]}`
+- Search the index: `{"command":"grep","args":["-ni","networking","openshift-docs/docs/4.22/AGENTS.md"]}`
+- Read a file: `{"command":"grep","args":["-n","^","openshift-docs/docs/4.22/networking/index.md"]}`
+
+The local-file examples below apply when the corpus is mounted alongside the skill.
+
 ### 1. Discover available versions
 
 ```bash

@@ -5,8 +5,60 @@
 #   If <name-or-selector> contains '=', it is treated as a label selector.
 #   Samples up to 3 pods when using a label selector.
 
-SCRIPT_DIR="$(dirname "$0")"
-. "$SCRIPT_DIR/common.sh"
+set -euo pipefail
+
+if [[ "${1:-}" == "--" ]]; then
+  shift
+fi
+
+error_json() {
+  local code="$1"
+  local message="$2"
+  local suggestion="${3:-}"
+  if [[ -n "$suggestion" ]]; then
+    jq -n --arg c "$code" --arg m "$message" --arg s "$suggestion" \
+      '{error:true, code:$c, message:$m, suggestion:$s}'
+  else
+    jq -n --arg c "$code" --arg m "$message" \
+      '{error:true, code:$c, message:$m}'
+  fi
+  exit 1
+}
+
+require_command() {
+  local cmd="$1"
+  if ! command -v "$cmd" &>/dev/null; then
+    error_json "MISSING_TOOL" "$cmd is not available on PATH" "Install $cmd or verify the container image includes it"
+  fi
+}
+
+check_cluster_access() {
+  if ! oc whoami &>/dev/null; then
+    error_json "AUTH_FAILED" "Cannot authenticate to cluster" "Run: oc login <cluster-url>"
+  fi
+}
+
+require_arg() {
+  local value="$1"
+  local name="$2"
+  local usage="${3:-}"
+  if [[ -z "$value" ]]; then
+    if [[ -n "$usage" ]]; then
+      error_json "MISSING_ARG" "$name is required" "$usage"
+    else
+      error_json "MISSING_ARG" "$name is required"
+    fi
+  fi
+}
+
+require_json() {
+  local input="$1"
+  local context="${2:-API response}"
+  if ! echo "$input" | jq empty 2>/dev/null; then
+    error_json "INVALID_JSON" "Failed to parse ${context} as JSON" \
+      "The cluster API returned unexpected output"
+  fi
+}
 
 require_command oc
 require_command jq

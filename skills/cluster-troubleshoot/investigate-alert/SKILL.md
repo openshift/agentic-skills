@@ -29,7 +29,7 @@ description: Investigate one or more firing OpenShift alerts to determine root c
 
 # Tools
 
-The `scripts/` directory contains diagnostic scripts. All output JSON to stdout and return structured error objects on failure, except `prometheus-setup.sh` which prints shell export commands for `eval`. Prometheus tools initialize TOKEN and THANOS_URL on demand; no explicit setup is required.
+The `scripts/` directory contains standalone diagnostic scripts; each can run without any sibling script files. All output JSON to stdout and return structured error objects on failure, except `prometheus-setup.sh` which prints shell export commands for `eval`. Prometheus tools initialize TOKEN and THANOS_URL on demand; no explicit setup is required.
 
 ## Prometheus
 
