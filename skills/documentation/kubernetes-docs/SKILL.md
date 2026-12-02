@@ -11,6 +11,18 @@ Search and read pre-generated Kubernetes documentation. Docs are converted from 
 
 ## Quick Start
 
+### Access over MCP
+
+When loaded over MCP, use `docs_command` to access the documentation corpus on the
+server. Start with `{"command":"ls","args":[]}` to discover its layout. When
+`DOCS_DIR` points to this repository's `documentation/` directory, use:
+
+- List versions: `{"command":"ls","args":["kubernetes-docs/docs"]}`
+- Search the index: `{"command":"grep","args":["-ni","networking","kubernetes-docs/docs/1.34/AGENTS.md"]}`
+- Read a file: `{"command":"grep","args":["-n","^","kubernetes-docs/docs/1.34/concepts/workloads/pods.md"]}`
+
+The local-file examples below apply when the corpus is mounted alongside the skill.
+
 ### 1. Discover available versions
 
 ```bash

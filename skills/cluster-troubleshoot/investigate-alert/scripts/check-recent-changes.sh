@@ -6,8 +6,53 @@
 #   namespace: target namespace (default: current). Cluster-level changes always included.
 #   minutes:   time window (default: 60)
 
-SCRIPT_DIR="$(dirname "$0")"
-. "$SCRIPT_DIR/common.sh"
+set -euo pipefail
+
+if [[ "${1:-}" == "--" ]]; then
+  shift
+fi
+
+error_json() {
+  local code="$1"
+  local message="$2"
+  local suggestion="${3:-}"
+  if [[ -n "$suggestion" ]]; then
+    jq -n --arg c "$code" --arg m "$message" --arg s "$suggestion" \
+      '{error:true, code:$c, message:$m, suggestion:$s}'
+  else
+    jq -n --arg c "$code" --arg m "$message" \
+      '{error:true, code:$c, message:$m}'
+  fi
+  exit 1
+}
+
+require_command() {
+  local cmd="$1"
+  if ! command -v "$cmd" &>/dev/null; then
+    error_json "MISSING_TOOL" "$cmd is not available on PATH" "Install $cmd or verify the container image includes it"
+  fi
+}
+
+check_cluster_access() {
+  if ! oc whoami &>/dev/null; then
+    error_json "AUTH_FAILED" "Cannot authenticate to cluster" "Run: oc login <cluster-url>"
+  fi
+}
+
+compute_cutoff() {
+  local minutes="$1"
+  date -u -d "${minutes} minutes ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || \
+    date -u -d "@$(($(date +%s) - minutes * 60))" +%Y-%m-%dT%H:%M:%SZ
+}
+
+require_json() {
+  local input="$1"
+  local context="${2:-API response}"
+  if ! echo "$input" | jq empty 2>/dev/null; then
+    error_json "INVALID_JSON" "Failed to parse ${context} as JSON" \
+      "The cluster API returned unexpected output"
+  fi
+}
 
 require_command oc
 require_command jq

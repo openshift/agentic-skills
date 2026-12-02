@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PLC_SCRIPT = REPO_ROOT / "cluster-update" / "product-lifecycle" / "scripts" / "plc_lookup.py"
+PLC_SCRIPT = REPO_ROOT / "skills" / "cluster-update" / "product-lifecycle" / "scripts" / "plc_lookup.py"
 
 sys.path.insert(0, str(PLC_SCRIPT.parent))
 import plc_lookup  # noqa: E402

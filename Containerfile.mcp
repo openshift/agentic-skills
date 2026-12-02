@@ -1,0 +1,36 @@
+ARG BUILDER_IMAGE=registry.redhat.io/ubi9/go-toolset:1.26
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi-minimal:latest
+
+FROM --platform=$BUILDPLATFORM ${BUILDER_IMAGE} AS builder
+ARG TARGETOS=linux
+ARG TARGETARCH
+
+USER 0
+WORKDIR /workspace
+ENV GOTOOLCHAIN=go1.26.11
+
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -o /workspace/skills-mcp ./cmd/skills-mcp
+
+FROM ${BASE_IMAGE}
+
+RUN microdnf install -y coreutils-single grep && microdnf clean all
+
+COPY --from=builder /workspace/skills-mcp /usr/local/bin/skills-mcp
+COPY documentation/openshift-docs/docs/ /docs/openshift-docs/docs/
+COPY documentation/kubernetes-docs/docs/ /docs/kubernetes-docs/docs/
+COPY LICENSE /licenses/LICENSE
+
+ENV DOCS_DIR=/docs
+WORKDIR /docs
+USER 65532:65532
+
+LABEL distribution-scope="public" \
+      url="https://github.com/openshift/agentic-skills" \
+      io.modelcontextprotocol.server.name="io.github.openshift/agentic-skills"
+
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/skills-mcp"]

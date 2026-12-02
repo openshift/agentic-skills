@@ -93,6 +93,11 @@ mkdir -p "$SHARED_WORKSPACE/skills"
 if [ -d "$(pwd)/evals/workspace/skills" ]; then
     cp -rL "$(pwd)/evals/workspace/skills/"* "$SHARED_WORKSPACE/skills/"
 fi
+for doc_skill in openshift-docs kubernetes-docs; do
+    if [ -d "$SHARED_WORKSPACE/skills/$doc_skill" ]; then
+        cp -r "$(pwd)/documentation/$doc_skill/docs" "$SHARED_WORKSPACE/skills/$doc_skill/docs"
+    fi
+done
 
 for i in "${!PROVIDERS[@]}"; do
     name="${PROVIDERS[$i]}"
