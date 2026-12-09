@@ -3,8 +3,10 @@
 approvers:
   - alimobrem
   - svghadi
+  - Mangaal
 reviewers:
   - alimobrem
   - svghadi
+  - Mangaal
 
 component: "GitOps Skills"
