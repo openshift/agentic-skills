@@ -35,10 +35,12 @@ fragments work for a community **Argo CD Operator** install under `metadata.name
 | `argocd.argoproj.io/manifest-generate-paths` | unset | set on each Application sharing a monorepo | Application annotation | Application annotation (same on both) |
 | `controller.app.state.cache.expiration` | `1h` | raise only with evidence of churn; distinct from `ARGOCD_REPO_CACHE_EXPIRATION` | `argocd-cmd-params-cm` | `spec.controller.env` |
 | `ARGOCD_K8S_CLIENT_QPS` / `ARGOCD_K8S_CLIENT_BURST` | `50` / `100` | `100`-`200` / `200`-`400`, watch managed-cluster API server | `argocd-cmd-params-cm` `controller.k8s.client.qps`/`.burst` | `spec.controller.env` |
-| `controller.self.heal.timeout.seconds` + backoff (`timeout`/`factor`/`cap`) | `0` / `2s` / `3x` / `300s` | raise backoff cap on chronically-drifting apps | `argocd-cmd-params-cm` | `spec.controller.env` |
+| `controller.self.heal.timeout.seconds` + backoff (`timeout`/`factor`/`cap`) | `0` / `2s` / `3x` / `300s` | raise backoff cap on chronically-drifting apps | `argocd-cmd-params-cm` | **`spec.controller.extraCommandArgs`** (`--self-heal-backoff-*` flags; not `cmdParams` / `extraConfig`) |
 | `controller.sync.timeout.seconds` | `0` (no timeout) | set only if a specific hung sync needs a hard stop | `argocd-cmd-params-cm` | `spec.controller.env` |
 | `controller.sync.wave.delay.seconds` | `2s` | raise for multi-wave apps where downstream controllers need more reaction time | `argocd-cmd-params-cm` | `spec.controller.env` |
 | `ARGOCD_APPLICATION_TREE_SHARD_SIZE` | `0` (single Redis key) | `100` for apps with very large resource trees | env on `argocd-application-controller` | `spec.controller.env` |
+| Component `resources.requests` / `resources.limits` | Operator ships defaults (e.g. server memory **256Mi**); sibling instances may have none | Size from observed usage; always set **limits** when using `GOMEMLIMIT` | Deployment/StatefulSet `resources` | Dedicated `spec.controller.resources` / `spec.repo.resources` / `spec.server.resources` / `spec.redis.resources` |
+| `GOMEMLIMIT` / `GOMAXPROCS` | unset until limits + tuning are configured | Controller: prefer operator tuning at **80%** of memory limit (configurable); other components: **80–90%** via env | env on the component | Controller: `spec.controller.goRuntime` when present (`enabled` default `true`, `memoryLimitPercent` default `80`); else `spec.controller.env`. Server/repo: always `spec.<component>.env`. Manual env always overrides `goRuntime` |
 | `controller.resource.health.persist` | upstream `false` (3.0+); **OpenShift GitOps operator ships `true`** | on OpenShift you are already paying the in-CR health write cost — setting it `false` is a *reduction*, not a no-op | `argocd-cmd-params-cm` | **`spec.cmdParams`** (dedicated — not `spec.extraConfig`) |
 | Dynamic Cluster Distribution | disabled (alpha) | only for non-production / with restart-based fallback ready | `ARGOCD_ENABLE_DYNAMIC_CLUSTER_DISTRIBUTION` + Deployment (not StatefulSet) | same env var under `spec.controller.env` |
 
@@ -109,6 +111,7 @@ be. Verified present on `argoproj.io/v1beta1`:
 | sharding algorithm | `spec.controller.sharding.algorithm` | `ARGOCD_CONTROLLER_SHARDING_ALGORITHM` env |
 | resource exclusions/inclusions | `spec.resourceExclusions` / `spec.resourceInclusions` | `argocd-cm` keys via `extraConfig` |
 | `controller.resource.health.persist` | `spec.cmdParams` | `spec.extraConfig` |
+| Controller `GOMEMLIMIT` / `GOMAXPROCS` | `spec.controller.goRuntime` (when present) | Manual `GOMEMLIMIT`/`GOMAXPROCS` under `spec.controller.env` |
 
 `spec.controller.sharding` also exposes `enabled`, `replicas`, `minShards`, `maxShards`,
 `clustersPerShard` and `dynamicScalingEnabled`.
@@ -193,6 +196,155 @@ report objects from other controllers are the most common candidates) rather tha
 to be caught by `ignoreResourceUpdates` evaluation — excluding is cheaper than ignoring, since an
 excluded kind is never watched at all.
 
+## Component sizing: resource requests/limits and `GOMEMLIMIT`
+
+**Fixes:** OOMKills and CPU throttling caused by undersized (or missing) container
+requests/limits, and Go heap growth that hits the Kubernetes hard memory limit before GC
+runs — distinct from concurrency caps (`ARGOCD_REPO_SERVER_PARALLELISM_LIMIT`, processors).
+
+### Pod `resources.requests` / `resources.limits`
+
+On the OpenShift GitOps Operator, set these on the ArgoCD CR — not by hand-editing the
+Deployment/StatefulSet (the operator reconciles them away):
+
+| Component | Operator field |
+|-----------|----------------|
+| application-controller | `spec.controller.resources` |
+| repo-server | `spec.repo.resources` |
+| argocd-server (API/UI) | `spec.server.resources` |
+| redis | `spec.redis.resources` |
+
+```yaml
+apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: openshift-gitops
+  namespace: openshift-gitops
+spec:
+  server:
+    resources:
+      requests:
+        cpu: 125m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi          # raise from the common 256Mi Operator default when server OOMs
+  controller:
+    resources:
+      requests:
+        cpu: 250m
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 2Gi
+  repo:
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+```
+
+**Read per instance.** One ArgoCD CR can ship Operator defaults (server **256Mi** limit) while a
+sibling has **no** resources set at all — observed on live clusters. A finding on
+`openshift-gitops` does not transfer.
+
+**Requests vs limits:** requests drive scheduling and rightsizing; limits are the hard cap
+that triggers OOMKill (memory) or throttling (CPU). For Go components you intend to pair
+with `GOMEMLIMIT`, a memory **limit must be set** — without a limit there is nothing
+meaningful to size `GOMEMLIMIT` against.
+
+Raising a memory limit **restarts** that component and pauses reconciliation/UI for every
+Application on the instance — state IMPACT even for a "just sizing" change.
+
+### `GOMEMLIMIT` / `GOMAXPROCS` (Go soft memory limit)
+
+**Fixes:** Go-process memory spikes (controller cold-start, expensive argocd-server
+requests) that OOMKill the container even when the steady-state working set would fit.
+Set soft limits so GC runs before the kube hard memory limit.
+
+#### Prefer `spec.controller.goRuntime` when present (controller only)
+
+When `spec.controller.goRuntime` exists on the ArgoCD CRD and
+`spec.controller.resources.limits` are set, the operator **automatically injects**
+`GOMEMLIMIT` and `GOMAXPROCS` into the application-controller StatefulSet. Confirm with
+`kubectl explain argocd.spec.controller.goRuntime`.
+
+| Derived env | Source | Default |
+|-------------|--------|---------|
+| `GOMEMLIMIT` | `limits.memory` × `goRuntime.memoryLimitPercent` | **80%** of memory limit |
+| `GOMAXPROCS` | whole cores from `limits.cpu` (floored at `1`) | 100% of CPU limit |
+
+```yaml
+# Preferred controller path when goRuntime is available
+apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: openshift-gitops
+  namespace: openshift-gitops
+spec:
+  controller:
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi          # required — without limits, goRuntime injects nothing
+      requests:
+        cpu: 250m
+        memory: 1Gi
+    goRuntime:
+      enabled: true          # default true; set false to opt this instance out
+      memoryLimitPercent: 80 # 1–100; default 80 → GOMEMLIMIT ≈ 80% of 2Gi
+```
+
+Opt out per instance with `spec.controller.goRuntime.enabled: false`, or cluster-wide by
+setting `DISABLE_GO_RUNTIME_TUNING=true` on the operator Subscription (that kill switch
+blocks per-instance re-enable).
+
+**Precedence:** values in `spec.controller.env` for `GOMEMLIMIT` / `GOMAXPROCS` **always
+override** `goRuntime`. The operator will **not** reconcile limit changes into a manual
+env entry — remove the env vars to return to automatic tuning. Prefer `goRuntime` over
+hand-set controller env so the soft limit stays aligned when you resize
+`spec.controller.resources`.
+
+`goRuntime` tunes the **application-controller only**. Repo-server and argocd-server still
+need explicit `GOMEMLIMIT` under `spec.repo.env` / `spec.server.env` if desired.
+
+#### Env fallback (no `goRuntime`, or non-controller components)
+
+If `kubectl explain argocd.spec.controller.goRuntime` fails, or you are tuning server/repo,
+set component env at roughly **80–90%** of that container's memory limit, with Go units
+(`MiB` / `GiB`):
+
+```yaml
+spec:
+  controller:                # only when goRuntime is unavailable
+    resources:
+      limits:
+        memory: 2Gi
+    env:
+      - name: GOMEMLIMIT
+        value: "1800MiB"
+  server:                    # goRuntime never covers server
+    resources:
+      limits:
+        memory: 512Mi
+    env:
+      - name: GOMEMLIMIT
+        value: "450MiB"
+```
+
+**Do not treat `GOMEMLIMIT` as a substitute for raising an undersized limit** (e.g. leaving
+server at 256Mi and setting a soft limit underneath). Raise the limit first, then set
+`GOMEMLIMIT` / `goRuntime` against the **new** limit.
+
+**Repo-server caveat:** `GOMEMLIMIT` only bounds the Go runtime heap. `helm` / `kustomize` /
+`git` child processes are outside it and often dominate repo-server RAM — for mass-sync
+OOMKills prefer `ARGOCD_REPO_SERVER_PARALLELISM_LIMIT` (and raising `spec.repo.resources`)
+rather than `GOMEMLIMIT` alone. Setting `GOMEMLIMIT` too close to the real working set
+causes GC thrashing (high CPU, still risk of OOM).
+
 ## Repo-Server: Git shallow cloning
 
 **Fixes:** slow fetch/clone on large or long-lived monorepos.
@@ -261,6 +413,12 @@ Set > 0 (e.g. `20`) to cap concurrent connections to the Git provider. Don't set
 
 Max time for a repo-server child process (helm/kustomize/plugin). Raise to `180s`+ for heavy
 charts. Don't set excessively high — that delays failing fast on a truly hung process.
+
+**Operator placement:** `spec.repo.execTimeout` (dedicated integer, **seconds** — e.g. `180`,
+not `"180s"`). Prefer this over an `ARGOCD_EXEC_TIMEOUT` env entry under `spec.repo.env`.
+Whenever you raise it, also raise `ARGOCD_SERVER_REPO_SERVER_TIMEOUT_SECONDS` and
+`ARGOCD_APPLICATION_CONTROLLER_REPO_SERVER_TIMEOUT_SECONDS` to match — otherwise the
+repo-server keeps working past the point the server/controller already gave up.
 
 ### `ARGOCD_EXEC_FATAL_TIMEOUT` (default `10s`)
 
@@ -350,6 +508,13 @@ high CPU/memory, long reconcile queues, API-server throttling, repo-server press
 Only useful with **more than one registered cluster** — sharding distributes *clusters* (not
 individual apps) across controller replicas; each replica only reconciles Applications whose
 destination cluster maps to its shard.
+
+**Sharding scales the application-controller and nothing else.** `repo-server` and
+`argocd-server` are separate deployments with their own replica counts, and adding
+controller shards does not relieve pressure on either. If the symptom is slow manifest
+generation or a sluggish UI/API rather than reconcile lag, sharding is the wrong lever —
+scale `spec.repo.replicas` or `spec.server.replicas` instead. Say which component is
+actually saturated before recommending shards.
 
 **Distribution algorithms** (`ARGOCD_CONTROLLER_SHARDING_ALGORITHM` / `controller.sharding.algorithm`):
 
@@ -450,17 +615,36 @@ bottleneck): `ARGOCD_K8S_CLIENT_MAX_IDLE_CONNECTIONS` (default `500`), `ARGOCD_K
 but caused by an Application that keeps drifting and getting self-healed over and over, rather
 than by polling cadence.
 
+These are **application-controller CLI flags** (verified on OpenShift GitOps 1.22.5 /
+`argocd-application-controller --help`): `--self-heal-timeout-seconds`,
+`--self-heal-backoff-timeout-seconds` (default `2`), `--self-heal-backoff-factor` (default `3`),
+`--self-heal-backoff-cap-seconds` (default `300`).
+
 ```yaml
-# argocd-cmd-params-cm (Operator: spec.controller.env)
+# OpenShift GitOps Operator — use extraCommandArgs (dedicated cmdParams only supports
+# controller.resource.health.persist and an ApplicationSet tokenref key; extraConfig
+# writes argocd-cm and will not reach these flags).
+spec:
+  controller:
+    extraCommandArgs:
+      - --self-heal-backoff-timeout-seconds
+      - "2"
+      - --self-heal-backoff-factor
+      - "3"
+      - --self-heal-backoff-cap-seconds
+      - "600"
+```
+
+```yaml
+# Standalone — argocd-cmd-params-cm
 controller.self.heal.timeout.seconds: "0"
 controller.self.heal.backoff.timeout.seconds: "2"
 controller.self.heal.backoff.factor: "3"
 controller.self.heal.backoff.cap.seconds: "300"
 ```
 
-`controller.self.heal.timeout.seconds` (default `0`) is a flat delay between self-heal attempts
-when set; the exponential backoff triplet (`backoff.timeout.seconds` default `2`, `backoff.factor`
-default `3`, `backoff.cap.seconds` default `300`) is what actually paces repeated attempts on a
+`--self-heal-timeout-seconds` (default `0`) is a flat delay between self-heal attempts when
+set; the exponential backoff triplet is what actually paces repeated attempts on a
 chronically out-of-sync Application — each retry waits longer, up to the cap, instead of
 hammering the same self-heal attempt every reconcile loop. Raise the backoff cap if a specific
 app is known to be a repeat offender rather than lowering `timeout.reconciliation` globally to
@@ -484,15 +668,21 @@ shards of that many resources each; only the shard containing the changed resour
 cutting Redis write traffic substantially for apps with large resource counts. No effect on apps
 with small trees — only tune this if a specific Application's resource count is in the hundreds+.
 
-## Controller: ConfigMap settings (`argocd-cm` / `spec.extraConfig`)
+## Controller: reconciliation interval & jitter
 
 ```yaml
-# Operator — merges into argocd-cm
+# Operator — prefer the dedicated field for the interval; jitter has no dedicated field
 spec:
+  controller:
+    appSync: 600s                 # dedicated field for timeout.reconciliation
   extraConfig:
-    timeout.reconciliation: 600s
-    timeout.reconciliation.jitter: 60s
+    timeout.reconciliation.jitter: 60s   # no dedicated field — extraConfig is correct here
 ```
+
+> **Do not put `timeout.reconciliation` under `spec.extraConfig` when you can use
+> `spec.controller.appSync`.** `extraConfig` takes precedence over the CRD, so a stray
+> string there silently overrides the dedicated field and you end up debugging two layers.
+> Jitter has no dedicated field, so `spec.extraConfig` is the right home for it.
 
 ### `timeout.reconciliation` (default `3m`)
 
@@ -504,6 +694,9 @@ commits are detected up to one full interval later; with webhooks the controller
 poll aggressively, so a longer interval is safe. This is one of the single highest-leverage
 settings when combined with webhooks.
 
+**Operator placement:** `spec.controller.appSync` (dedicated). Standalone: `argocd-cm` key
+`timeout.reconciliation`.
+
 ### `timeout.reconciliation.jitter` (default `60s`)
 
 **Fixes:** periodic load spikes when thousands of Applications' polls align to the same instant.
@@ -512,23 +705,24 @@ Random delay (0 to this max) added per-Application poll so refreshes spread out 
 synchronizing. Keep **non-zero** — a reasonable fraction of `timeout.reconciliation`. If you raise
 the base interval for performance, raise jitter proportionally too.
 
+**Operator placement:** `spec.extraConfig` (no dedicated field). Standalone: `argocd-cm` key.
+
 ## Controller: command-line parameters (`argocd-cmd-params-cm` / `spec.controller.*`)
 
 These are passed as container command-line flags by the Operator, **not** read from
 `argocd-cm`/`extraConfig` — a common source of misconfiguration.
 
 ```yaml
-# Operator
+# Operator — prefer dedicated fields where they exist
 spec:
   controller:
     processors:
       status: 50
       operation: 25
+    parallelismLimit: 50          # dedicated field for kubectl parallelism
     env:
       - name: ARGOCD_APPLICATION_CONTROLLER_REPO_SERVER_TIMEOUT_SECONDS
-        value: "180"
-      - name: ARGOCD_APPLICATION_CONTROLLER_KUBECTL_PARALLELISM_LIMIT
-        value: "50"
+        value: "180"              # no dedicated field — env is correct here
 ```
 
 ### `controller.status.processors` (default `20`)
@@ -583,6 +777,10 @@ below `operation.processors` (e.g. `50`). Raise in steps and watch kube-apiserve
 rate/latency, etcd, and controller CPU/memory after each change — don't set it far above
 `operation.processors`, extra headroom wastes memory without raising throughput.
 
+**Operator placement:** `spec.controller.parallelismLimit` (dedicated integer field) — prefer
+this over an `ARGOCD_APPLICATION_CONTROLLER_KUBECTL_PARALLELISM_LIMIT` env entry under
+`spec.controller.env`.
+
 ### `controller.sync.timeout.seconds` (default `0`, no timeout)
 
 **Fixes:** a specific Application's sync hanging indefinitely with no automatic failure. Leave at
@@ -632,28 +830,53 @@ reintroducing that update load.
    flags, not ConfigMap data.
 2. **Putting `ARGOCD_APPLICATION_CONTROLLER_REPO_SERVER_TIMEOUT_SECONDS` under
    `spec.extraConfig`.** It's an env var — belongs under `spec.controller.env`.
-3. **Lowering `timeout.reconciliation` without webhooks**, or raising it far without webhooks —
+3. **Putting `timeout.reconciliation` under `spec.extraConfig` instead of
+   `spec.controller.appSync`.** The dedicated field is schema-validated; `extraConfig` takes
+   precedence and silently overrides it. Jitter stays in `extraConfig` (no dedicated field).
+4. **Putting `controller.resource.health.persist` under `spec.extraConfig` instead of
+   `spec.cmdParams`.** And assuming the upstream `false` default — OpenShift GitOps ships
+   `true`, so setting `false` is a reduction of Application-CR update churn, not a no-op.
+5. **Raising `operation.processors` without raising kubectl parallelism, and measuring from the
+   upstream default of 20.** On OpenShift GitOps the effective default is `10`
+   (`--kubectl-parallelism-limit 10`). Prefer the dedicated `spec.controller.parallelismLimit`.
+6. **Putting self-heal backoff under `spec.extraConfig` or `spec.cmdParams`.** These are
+   controller CLI flags — on the Operator use `spec.controller.extraCommandArgs`
+   (`--self-heal-backoff-*`). `cmdParams` only supports `controller.resource.health.persist`
+   (and an ApplicationSet tokenref key); `extraConfig` writes `argocd-cm` and never reaches
+   the flags.
+7. **Lowering `timeout.reconciliation` without webhooks**, or raising it far without webhooks —
    either hurts. Pair a longer interval with a configured Git webhook.
-4. **Relying on `consistent-hashing` sharding on OpenShift GitOps** — the operator still passes
-   through whatever value you set. **Note the API does accept it**: on operator 1.21.3
-   `spec.controller.sharding.algorithm` is enum-validated to
+8. **Relying on `consistent-hashing` sharding on OpenShift GitOps** — the operator still passes
+   through whatever value you set. **Note the API does accept it**: on operator 1.21.3 and
+   1.22.5 `spec.controller.sharding.algorithm` is enum-validated to
    `legacy | round-robin | consistent-hashing`, so "undocumented on OpenShift GitOps" is a
    statement about Red Hat's *support posture*, not about API availability — do not tell
    users the field will reject it. Verify
    against your installed version before depending on it in production.
-5. **Lowering `ARGOCD_REPO_CACHE_EXPIRATION`** to chase floating tags — use webhooks or pin
+9. **Lowering `ARGOCD_REPO_CACHE_EXPIRATION`** to chase floating tags — use webhooks or pin
    versions instead; a short TTL forces constant re-rendering.
-6. **Raising `ARGOCD_EXEC_TIMEOUT` without raising `ARGOCD_SERVER_REPO_SERVER_TIMEOUT_SECONDS` and
+10. **Raising `ARGOCD_EXEC_TIMEOUT` / `spec.repo.execTimeout` without raising
+   `ARGOCD_SERVER_REPO_SERVER_TIMEOUT_SECONDS` and
    `ARGOCD_APPLICATION_CONTROLLER_REPO_SERVER_TIMEOUT_SECONDS` to match.** The repo-server will
    keep working past the point the server/controller already gave up and surfaced an error.
-7. **Relying on Dynamic Cluster Distribution for production scale-down.** It's alpha and has
+11. **Treating argocd-server `OOMKilled` like repo-server OOM.** Server OOM (often idle, often
+    at the Operator's 256Mi default) is a memory-limit sizing issue — raise
+    `spec.server.resources`. Parallelism limits will not help.
+12. **Setting `GOMEMLIMIT` without a high enough memory limit, or using it alone on
+    repo-server mass-sync OOM.** Soft limit cannot fix an undersized hard cap; repo-server
+    child processes ignore `GOMEMLIMIT` — bound parallelism / raise `spec.repo.resources`.
+13. **Hand-setting controller `GOMEMLIMIT` under `spec.controller.env` when `goRuntime` is
+    available.** Manual env overrides auto-tuning and will **not** track later
+    `spec.controller.resources` changes — prefer `spec.controller.goRuntime` (and remove
+    stale env entries). If `kubectl explain` shows no `goRuntime`, env is the correct path.
+14. **Relying on Dynamic Cluster Distribution for production scale-down.** It's alpha and has
    open 2025 bugs (argoproj/argo-cd#24147, #24520) where scaling down can leave clusters
    unassigned to any shard. Use the static sharding model with a planned restart instead until
    these are resolved.
-8. **Treating `argocd.argoproj.io/manifest-generate-paths` as a complete fix without checking
+15. **Treating `argocd.argoproj.io/manifest-generate-paths` as a complete fix without checking
    your patch version.** It has had real cache-coherency bugs; pair it with
    `resource.ignoreResourceUpdatesEnabled` as defense in depth rather than relying on it alone.
-9. **Combining shallow-clone `depth` with `manifest-generate-paths` on the same repository.**
+16. **Combining shallow-clone `depth` with `manifest-generate-paths` on the same repository.**
    The path-diff comparison needs full history; a shallow clone defeats it silently.
 
 ## Tuning order of leverage
