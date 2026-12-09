@@ -7066,6 +7066,23 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "goRuntime": {
+              "description": "GoRuntime configures automatic Go runtime tuning (GOMEMLIMIT, GOMAXPROCS) for the Argo CD Application Controller from spec.controller.resources.limits. GOMEMLIMIT is memoryLimitPercent of the memory limit (default 80). GOMAXPROCS is derived from the CPU limit in whole cores (floored at 1). User-defined GOMEMLIMIT/GOMAXPROCS under spec.controller.env take precedence and are not reconciled when limits change.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "Whether to enable automatic Go runtime tuning for the Application Controller. Defaults to true. Cannot re-enable tuning when the operator-level DISABLE_GO_RUNTIME_TUNING kill switch is set.",
+                  "type": "boolean"
+                },
+                "memoryLimitPercent": {
+                  "description": "Percentage (1-100) of the controller memory limit used to compute GOMEMLIMIT. Default 80. The remaining headroom is reserved for non-heap memory and GC overhead.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100,
+                  "format": "int32"
+                }
+              }
             }
           },
           "type": "object"

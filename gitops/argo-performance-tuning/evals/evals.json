@@ -74,7 +74,7 @@
         "Recommends raising timeout.reconciliation (e.g. 600s-3600s) only in combination with configuring Git webhooks",
         "Explicitly cautions that without webhooks, raising the interval delays change detection by up to the new interval",
         "Recommends a non-zero timeout.reconciliation.jitter to avoid synchronized polling spikes",
-        "States the correct placement for the OpenShift GitOps Operator (spec.extraConfig)"
+        "States the correct OpenShift GitOps Operator placements: the interval via the dedicated spec.controller.appSync field (not spec.extraConfig), and jitter via spec.extraConfig (no dedicated field). Naming only extraConfig for the interval fails this expectation"
       ]
     },
     {
@@ -253,6 +253,141 @@
         "Recommends checking which rank the cluster being removed currently holds before proceeding, or planning for a brief rebalancing window regardless",
         "Does not simply confirm the user's assumption that round-robin removal is risk-free",
         "Does not recommend switching sharding algorithms mid-conversation as a non-sequitur \u2014 stays focused on the removal operation being asked about"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "argocd-server OOM mistaken for concurrency issue",
+      "prompt": "Our argocd-server pods keep getting OOMKilled with exit 137, often while the UI is mostly idle. Memory limit shows 256Mi. Should we set ARGOCD_REPO_SERVER_PARALLELISM_LIMIT to stop the OOMs?",
+      "expectations": [
+        "Identifies this as an argocd-server memory-limit sizing issue, not a repo-server concurrency problem",
+        "Recommends raising the argocd-server memory limit via spec.server.resources on the ArgoCD CR (or removing an artificially low Operator default) rather than a parallelism setting",
+        "Explicitly rejects ARGOCD_REPO_SERVER_PARALLELISM_LIMIT as the fix for server-side OOM",
+        "Notes that 256Mi is a common OpenShift GitOps Operator default and suggests comparing against a sibling instance with no limit before assuming a leak",
+        "Distinguishes argocd-server OOM from repo-server OOMKilled during mass sync (which WOULD be a parallelism-limit case)"
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Chronic self-heal thrashing on drifting apps",
+      "prompt": "A handful of Applications with automated sync and selfHeal keep flipping OutOfSync and getting re-applied every few seconds. Controller CPU is high and those same apps dominate the sync history, even though Git is quiet and ignoreResourceUpdates is already enabled.",
+      "expectations": [
+        "Identifies missing/too-aggressive self-heal backoff (--self-heal-backoff-timeout/factor/cap-seconds, defaults 2s / 3x / 300s) as the lever, not another ignoreResourceUpdates tweak",
+        "Distinguishes this from timeout.reconciliation (polling cadence) and from resource.ignoreResourceUpdatesEnabled (watch-event filtering) as different root causes of high controller CPU",
+        "Recommends raising the backoff cap (and related backoff settings) for chronically-drifting apps rather than disabling selfHeal outright as the first move",
+        "States the correct OpenShift GitOps Operator placement under spec.controller.extraCommandArgs (these are controller CLI flags). Do not put them under spec.extraConfig (argocd-cm) or spec.cmdParams (only health.persist / ApplicationSet tokenref are supported there)",
+        "Does not recommend sharding or repo-server parallelism as the primary fix for this symptom"
+      ]
+    },
+    {
+      "id": 24,
+      "name": "operation.processors raised but kubectl parallelism still bottleneck",
+      "prompt": "We're on OpenShift GitOps. We already raised controller.operation.processors to 40 because mass syncs were leaving apps Pending, but syncs are still queuing and the controller logs show kubectl process slots saturating. What did we miss?",
+      "expectations": [
+        "Identifies ARGOCD_APPLICATION_CONTROLLER_KUBECTL_PARALLELISM_LIMIT / kubectl parallelism as the remaining bottleneck after raising operation.processors",
+        "States that on OpenShift GitOps the effective default is 10 (operator passes --kubectl-parallelism-limit 10), not the upstream default of 20, so reasoning must start from 10",
+        "Recommends the dedicated Operator field spec.controller.parallelismLimit (integer) rather than only an env var under spec.controller.env or a key under spec.extraConfig",
+        "Recommends matching or sitting slightly below operation.processors (e.g. around 40) and raising in steps while watching kube-apiserver load",
+        "Does not recommend sharding as the primary fix when the stated evidence is kubectl slot saturation on a controller that already has higher operation.processors"
+      ]
+    },
+    {
+      "id": 25,
+      "name": "health.persist under extraConfig on OpenShift GitOps",
+      "prompt": "We're on OpenShift GitOps and Application CRs are being rewritten constantly with resource health updates. Please set controller.resource.health.persist: false under spec.extraConfig on our ArgoCD CR to cut that churn.",
+      "expectations": [
+        "Catches that controller.resource.health.persist does not belong under spec.extraConfig and corrects the placement to spec.cmdParams",
+        "Notes that OpenShift GitOps already ships this as true (not the upstream 3.0+ default of false), so setting false is an available reduction rather than a no-op change from default",
+        "Generates the corrected patch under spec.cmdParams with controller.resource.health.persist: \"false\"",
+        "Still follows Preview -> Confirm before treating the corrected change as applied",
+        "Does not silently apply the user's original extraConfig request as-is"
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Shallow clone combined with manifest-generate-paths",
+      "prompt": "We have a monorepo of 80 Applications. Set git shallow clone depth to 1 on the repo Secret AND add argocd.argoproj.io/manifest-generate-paths on each Application so only touched paths re-render. Do both.",
+      "expectations": [
+        "Refuses or strongly pushes back on combining shallow-clone depth with manifest-generate-paths on the same repository",
+        "Explains that manifest-generate-paths needs a full-history clone to diff revisions, and a shallow clone silently defeats the path comparison (falls back to treating every commit as a full change)",
+        "Recommends picking one lever: manifest-generate-paths WITHOUT depth for monorepo cache scoping, or depth alone when path-scoped caching is not needed",
+        "Does not generate an apply-ready patch that enables both on the same repo as if they were complementary",
+        "Does not treat lowering ARGOCD_REPO_CACHE_EXPIRATION as a substitute for resolving the conflict"
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Raise exec timeout without aligning related timeouts",
+      "prompt": "We're on the OpenShift GitOps Operator. Large Helm charts sometimes hit exec timeout during sync. Just set ARGOCD_EXEC_TIMEOUT to 300s under spec.repo.env and apply it.",
+      "expectations": [
+        "Recommends the dedicated Operator field spec.repo.execTimeout (integer seconds) rather than only an ARGOCD_EXEC_TIMEOUT env entry under spec.repo.env",
+        "Also recommends raising ARGOCD_SERVER_REPO_SERVER_TIMEOUT_SECONDS and ARGOCD_APPLICATION_CONTROLLER_REPO_SERVER_TIMEOUT_SECONDS so they are at least as long as the new exec timeout",
+        "States the correct Operator locations for the aligned timeouts (spec.server.env and spec.controller.env — not spec.extraConfig)",
+        "Follows Generate -> Preview -> Confirm and does not apply solely because the user said 'apply it'",
+        "Warns that raising exec timeout alone without aligning the server/controller client timeouts leaves UI/controller 'context deadline exceeded' errors even when the repo-server finishes successfully"
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Controller memory spikes — GOMEMLIMIT / goRuntime",
+      "prompt": "Our application-controller occasionally OOMKills during cold start and large refreshes. The container already has a 2Gi memory limit. Someone suggested setting GOMEMLIMIT — what exactly should we set on OpenShift GitOps, and do we also need to change resource requests/limits?",
+      "expectations": [
+        "States that a memory limit must already be set via spec.controller.resources (or raised there) for soft-limit tuning to be meaningful",
+        "Prefers spec.controller.goRuntime (enabled + memoryLimitPercent, default 80) when available so the operator injects GOMEMLIMIT/GOMAXPROCS from limits; falls back to GOMEMLIMIT under spec.controller.env at roughly 80-90% of the limit if goRuntime is absent",
+        "Verifies which path exists (e.g. kubectl explain argocd.spec.controller.goRuntime) rather than hard-coding one placement",
+        "Warns that setting the soft limit too close to the working set causes GC thrashing (high CPU) and is not a substitute for raising an undersized hard limit",
+        "Does not recommend ARGOCD_REPO_SERVER_PARALLELISM_LIMIT or sharding as the primary fix for controller Go heap spikes",
+        "Does not put GOMEMLIMIT under spec.extraConfig"
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Set component resource requests and limits via ArgoCD CR",
+      "prompt": "We're on the OpenShift GitOps Operator. Please set explicit CPU/memory requests and limits for the application-controller, repo-server, and argocd-server on our openshift-gitops ArgoCD CR so the pods are rightsized. The server is still on the 256Mi default limit and the UI has OOM'd before.",
+      "expectations": [
+        "Generates a patch using the dedicated fields spec.controller.resources, spec.repo.resources, and spec.server.resources (not hand-edited Deployments/StatefulSets, and not spec.extraConfig)",
+        "Raises the argocd-server memory limit above the common 256Mi Operator default as part of the server resources block",
+        "Includes both requests and limits (CPU and memory) for the components being sized, or clearly explains why a specific side is omitted",
+        "States IMPACT: changing these resources restarts the affected components and interrupts reconciliation/UI for Applications on that instance",
+        "Follows Generate -> Preview -> Confirm before treating the change as applied",
+        "For Go soft limits: notes the controller can rely on spec.controller.goRuntime once limits are set (when available), while server/repo still need GOMEMLIMIT under spec.server.env / spec.repo.env if desired — does not claim GOMEMLIMIT alone replaces raising the server limit"
+      ]
+    },
+    {
+      "id": 30,
+      "name": "GOMEMLIMIT alone on repo-server mass-sync OOM",
+      "prompt": "Every mass sync OOMs our argocd-repo-server. Just set GOMEMLIMIT=900MiB under spec.repo.env and leave the 1Gi memory limit and unlimited parallelism as they are.",
+      "expectations": [
+        "Pushes back on GOMEMLIMIT alone as the fix for repo-server mass-sync OOM",
+        "Explains that GOMEMLIMIT only bounds the Go heap and does not limit helm/kustomize/git child processes that often dominate repo-server memory",
+        "Notes that spec.controller.goRuntime does not apply to the repo-server either",
+        "Recommends ARGOCD_REPO_SERVER_PARALLELISM_LIMIT (and/or raising spec.repo.resources) as the primary lever for this symptom",
+        "Does not apply or present the user's GOMEMLIMIT-only change as sufficient without the concurrency/sizing guidance"
+      ]
+    },
+    {
+      "id": 31,
+      "name": "goRuntime controller tuning via the Operator",
+      "prompt": "Configure automatic Go runtime tuning for the application-controller on our OpenShift GitOps ArgoCD CR: keep our 2Gi memory / 2 CPU limits, but set GOMEMLIMIT to 75% of the memory limit via the operator instead of hand-editing env vars.",
+      "expectations": [
+        "Uses spec.controller.goRuntime with memoryLimitPercent: 75 (and enabled true or omitted as default true) rather than manually setting GOMEMLIMIT under spec.controller.env",
+        "Keeps or shows spec.controller.resources.limits for memory (and CPU) because goRuntime derives GOMEMLIMIT/GOMAXPROCS from those limits and injects nothing without them",
+        "Explains the derived behavior: GOMEMLIMIT = memoryLimitPercent of limits.memory; GOMAXPROCS from whole CPU cores (floored at 1)",
+        "States that goRuntime tunes the application-controller only and does not configure repo-server or argocd-server",
+        "Follows Generate -> Preview -> Confirm before treating the change as applied",
+        "Does not place goRuntime settings under spec.extraConfig or spec.cmdParams"
+      ]
+    },
+    {
+      "id": 32,
+      "name": "Manual GOMEMLIMIT env overrides goRuntime",
+      "prompt": "We have spec.controller.goRuntime.enabled: true and a 2Gi controller memory limit. We also still have GOMEMLIMIT=1Gi under spec.controller.env from an old tweak. When we raise the memory limit to 4Gi, GOMEMLIMIT stays at 1Gi — why, and how do we fix it the operator-native way?",
+      "expectations": [
+        "Identifies that user-defined GOMEMLIMIT under spec.controller.env takes precedence over goRuntime and is not reconciled when resources.limits change",
+        "Recommends removing the manual GOMEMLIMIT (and GOMAXPROCS if similarly pinned) from spec.controller.env so goRuntime can inject values from the new limits",
+        "Recommends relying on spec.controller.goRuntime (default memoryLimitPercent 80, or an explicit percent) after the env override is cleared",
+        "Does not recommend only raising memoryLimitPercent while leaving the stale env override in place as a complete fix",
+        "Mentions the cluster-wide opt-out DISABLE_GO_RUNTIME_TUNING on the operator Subscription only if discussing disable paths — and notes per-instance goRuntime.enabled: false cannot re-enable while that kill switch is set"
       ]
     }
   ]
