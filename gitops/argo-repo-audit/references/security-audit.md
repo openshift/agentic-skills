@@ -149,7 +149,7 @@ done
 ### Scanning: Find hardcoded credentials and keys
 
 ```bash
-<repo-root>/scripts/scan-credentials.sh <repo-root>
+bash <skill-dir>/scripts/scan-credentials.sh <repo-root>
 ```
 
 **Use the script, not a bare `grep`.** The obvious one-liner —
