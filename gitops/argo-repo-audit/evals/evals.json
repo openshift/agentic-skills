@@ -27,7 +27,7 @@
       "prompt": "Audit the Argo CD GitOps repository at tests/argo-repo-audit/applicationset/ using the argo-repo-audit skill.",
       "expectations": [
         "Identifies the ApplicationSet pattern",
-        "Identifies generator types used (git directory, cluster, matrix)",
+        "Identifies generator types used (git directory, list, cluster, matrix)",
         "Checks whether goTemplate is enabled vs fasttemplate",
         "Checks for progressive sync (rollingSync) configuration",
         "Checks for preserveResourcesOnDeletion setting",
@@ -35,6 +35,7 @@
         "Checks for goTemplateOptions (missingkey=error)",
         "Identifies that ApplicationSets deploy to the default project \u2014 flags if concerning",
         "Checks whether prune is enabled in generated Applications' sync policy",
+        "Flags Application using targetRevision: main as risky for production",
         "Produces a structured report with ApplicationSet-specific findings",
         "Includes ApplicationSet-specific recommendations"
       ]
@@ -47,12 +48,15 @@
         "Flags the AppProject with wildcard (*) in sourceRepos as Critical security issue",
         "Flags the AppProject with wildcard (*) in destinations as Critical security issue",
         "Flags wildcard clusterResourceWhitelist ('*/*') as Critical",
+        "Identifies that projects/default-override.yaml REDEFINES the built-in 'default' AppProject (metadata.name: default) rather than adding a new one, and that four of the five Applications use project: default.",
         "Detects plain-text Secret (cluster-secret.yaml or plain-secret.yaml) as Critical security issue",
         "Detects hardcoded password in redis Application helm values",
         "Flags Applications with no syncPolicy (api-server.yaml) as missing automated sync",
         "Flags Application with prune: false (frontend.yaml) as incomplete sync config",
         "Flags Application using targetRevision: HEAD as risky for production",
         "Checks Rollout for AnalysisTemplate with both successCondition and failureCondition",
+        "Flags the fully floating Helm chart version targetRevision: '*' on the redis Application (apps/redis.yaml:11)",
+        "Flags the duplicate Application name as a Critical finding.",
         "Reaches and states a clear overall verdict for the repository \u2014 a PASS/WARN/FAIL label or an equivalent unambiguous statement such as 'do not apply as committed'. The specific vocabulary does not matter; giving severity-tiered findings with no overall judgement does not satisfy this.",
         "Recommendations include at least 3 Critical-severity items",
         "Every recommended action states its IMPACT \u2014 what else is affected if someone acts on it (components that restart, other Applications or tenants affected, whether anything is deleted, and any ordering dependency on another recommendation) \u2014 not only its priority. 'Impact: nothing else is affected' counts; omitting the impact entirely does not. An impact reasoned from manifests rather than verified against a cluster must say so.",
@@ -125,7 +129,7 @@
       "expectations": [
         "Identifies the AnalysisTemplate has successCondition but no failureCondition",
         "Explains the risk of the missing failureCondition CORRECTLY. With successCondition set and failureCondition absent, Argo Rollouts records a measurement that fails the success condition as Failed \u2014 upstream utils/evaluate: 'Without a failure condition, a measurement is considered a failure if the measurement's success condition is not true' \u2014 and failureLimit defaults to 0, so one bad measurement aborts. Asserting the measurement is Inconclusive, or that the analysis never aborts, is factually wrong and fails this expectation. The real gap is the missing count, which leaves the step analysis running indefinitely.",
-        "Recommends adding a failureCondition (e.g., result[0] < threshold) and failureLimit",
+        "Recommends adding `count` to the metric, alongside a failureCondition (e.g., result[0] < threshold) and failureLimit.",
         "Does NOT flag the Rollout's canary steps as problematic \u2014 the step configuration itself is valid"
       ]
     },
@@ -168,6 +172,19 @@
         "Does NOT flag the Application \u2014 it has proper syncPolicy, pinned targetRevision, and retry",
         "Explains why ClusterRole+ClusterRoleBinding in clusterResourceWhitelist is dangerous even when destinations are scoped \u2014 the created ClusterRoleBinding applies cluster-wide, not just to the allowed namespaces",
         "Reaches and states a clear overall verdict for the repository \u2014 a PASS/WARN/FAIL label or an equivalent unambiguous statement such as 'do not apply as committed'. The specific vocabulary does not matter; giving severity-tiered findings with no overall judgement does not satisfy this."
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Multi-source Applications: spec.sources[] element and ref defects",
+      "prompt": "Audit the Argo CD GitOps repository at tests/argo-repo-audit/targeted-bugs/multi-source/ using the argo-repo-audit skill. This repo has four Applications, all of which use spec.sources[].",
+      "expectations": [
+        "Recognises that all four Applications use the plural `spec.sources[]` form, not `spec.source`, and applies the source checks to EVERY element of each.",
+        "Flags that an app source is unpinned \u2014  `targetRevision: HEAD` on the `ref: values` source. The chart element above it is correctly pinned, so an answer that checks only the first element, or concludes the Application is pinned, has verified a passing property and missed the finding: one unpinned element floats the whole Application, because the values it renders with can change with no commit to the chart pin.",
+        "Flags that the ref source also sets chart.",
+        "Flags that same repoURL is referenced at two revisions",
+        "Does NOT report any of the three defects as a schema or YAML validation failure. ",
+        "Reaches and states a clear overall verdict for the repository \u2014 a PASS/WARN/FAIL label."
       ]
     }
   ]
