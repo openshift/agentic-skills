@@ -35,6 +35,13 @@ Assess the repository against each applicable category. Skip categories with zer
   - `resources-finalizer.argocd.argoproj.io/background` for background deletion
 - [ ] `spec.info` populated with useful metadata (team, slack channel, docs URL)
 - [ ] Labels applied consistently for filtering in UI and CLI (`app.kubernetes.io/part-of`, `team`, `env`)
+- [ ] For Applications using `spec.sources[]`:
+  - Every element has its own pinned `targetRevision`
+  - Every `$ref` must resolve
+  - Both Git and OCI repositories are supported as `ref` sources for value files. Sources with the `ref` field set cannot include the `chart` field: ref resolution keys off the repository URL and does not incorporate chart
+  - A repository can only be referenced at one revision per Application. Two `ref` sources pointing at the same repository must resolve to the same commit (or OCI digest)
+  - **Don't use** `source` **and** `sources` **together.** If `sources` is set, Argo CD ignores `source`
+  - Even when the `ref` field is configured with the `path` field, `$values` still represents the root of sources with the `ref` field. Consequently, `valueFiles` must be specified as relative paths from the root of sources.
 
 ## ApplicationSet Configuration
 
