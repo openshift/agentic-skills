@@ -298,15 +298,15 @@ pass_k8s_schema() {
     fi
 
     # kubeconform verbose output format: <file> - <Kind> <name> is <status>
-    if echo "$line" | grep -q "is invalid"; then
+    if grep -q "is invalid" <<<"$line"; then
       local rel
       rel="$(echo "$line" | sed "s|$ROOT_DIR/||")"
       echo "  FAIL: $rel"
       errors=$((errors + 1))
       ERROR_COUNT=$((ERROR_COUNT + 1))
-    elif echo "$line" | grep -q "is valid"; then
+    elif grep -q "is valid" <<<"$line"; then
       : # valid, skip
-    elif echo "$line" | grep -q "skipped"; then
+    elif grep -q "skipped" <<<"$line"; then
       local rel
       rel="$(echo "$line" | sed "s|$ROOT_DIR/||")"
       echo "  SKIP: $rel"
@@ -368,7 +368,7 @@ pass_kustomize_builds() {
 
     local has_error=false
     while IFS= read -r line; do
-      if echo "$line" | grep -q "is invalid"; then
+      if grep -q "is invalid" <<<"$line"; then
         echo "  FAIL (schema): $rel — $line"
         has_error=true
       fi

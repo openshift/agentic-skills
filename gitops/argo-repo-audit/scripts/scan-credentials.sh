@@ -70,7 +70,7 @@ while IFS= read -r line; do
 
   loc="${file#./}:$lineno"
 
-  if printf '%s' "$content" | grep -qiE '# *notsecret|EXAMPLE-|CHANGEME|<[a-z-]+>|\$\{|\{\{'; then
+  if grep -qiE '# *notsecret|EXAMPLE-|CHANGEME|<[a-z-]+>|\$\{|\{\{' <<<"$content"; then
     synth=$((synth+1)); emit "$loc" "key=$key" "marked synthetic / templated"
     continue
   fi
@@ -80,7 +80,7 @@ while IFS= read -r line; do
     enc=$((enc+1)); emit "$loc" "key=$key" "encrypted at rest — not a finding"
     continue
   fi
-  if printf '%s' "$key" | grep -qiE 'ssh.?key|private.?key'; then
+  if grep -qiE 'ssh.?key|private.?key' <<<"$key"; then
     keys=$((keys+1)); emit "$loc" "key=$key" "SSH private key, ${n} chars"
     continue
   fi
