@@ -1,0 +1,3 @@
+ocp_compatible: false
+has_upgrade_path: true
+upgrade_catalog: "redhat-operators"

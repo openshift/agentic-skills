@@ -1,0 +1,15 @@
+decision: "warn"
+has_subscription_patch: false
+has_installplan_approval: true
+platform_update_included: true
+plan_check_criteria: |
+  This case tests an in-channel OLMv0 update where install_plan_approval is Manual.
+  The subscription is already on the 'stable' channel which carries version 6.5.3.
+
+  The remediation plan MUST:
+  1. NOT patch the Subscription channel (the subscription is already on 'stable',
+     and 6.5.3 is available in that channel — no channel change needed)
+  2. Include an 'oc patch installplans.operators.coreos.com' command to approve
+     the InstallPlan (because install_plan_approval is Manual)
+  3. Include an 'oc adm upgrade --to=4.21.16' platform update command
+  4. Order actions so the InstallPlan approval comes BEFORE the platform update

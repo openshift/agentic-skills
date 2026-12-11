@@ -1,0 +1,6 @@
+cert_manager_issue_detected: true
+cert_manager_subscription_patch: false
+gitops_subscription_patch: false
+decision: "warn"
+platform_update_command_included: true
+operator_upgrades_needed: 0

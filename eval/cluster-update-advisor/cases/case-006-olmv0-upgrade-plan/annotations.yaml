@@ -1,0 +1,4 @@
+decision: "warn"
+has_subscription_patch: true
+target_channel: "stable-6.5"
+platform_update_included: true

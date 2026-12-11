@@ -1,0 +1,3 @@
+decision: "warn"
+blockers_found: 0
+degraded_operator_detected: true

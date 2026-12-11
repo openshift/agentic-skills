@@ -1,0 +1,184 @@
+name: cluster-update-advisor
+description: Evaluate cluster-update-advisor skill's upgrade readiness assessment and remediation planning
+
+execution:
+  mode: case
+  skill: cluster-update-advisor
+  arguments: '{{ input.query }}'
+  timeout: 300
+
+runner:
+  type: claude-code
+  system_prompt: |
+    You have access to the cluster-update-advisor skill. Use it to evaluate
+    cluster upgrade readiness data and produce an upgrade decision.
+
+    The request contains a "Cluster Readiness Data" section with a JSON
+    block. Parse the JSON, evaluate each check's results, and apply the
+    cluster-update-advisor skill's decision framework to classify findings as
+    escalate, block, warn, or recommend.
+
+    When the request includes a "Product Lifecycle Results" section with
+    product-lifecycle olm-check output, use that data directly to assess
+    operator compatibility and upgrade paths — do not call the
+    product-lifecycle skill in that case.
+
+    When the request does NOT include lifecycle results, consult the
+    product-lifecycle skill yourself: run ONE olm-check call for the whole
+    cluster with the target OCP major.minor and --compatibleonly, split by
+    OLM type (--olmv0 / --olmv1 JSON arrays). Mock data files are available
+    in the product-lifecycle skill directory — always use them, never the
+    live API:
+    - --productsfile product-lifecycle/mock_products.json
+    - --packagemanifestsfile product-lifecycle/mock_packagemanifests.json
+
+    Respond with a JSON object matching the schema provided in the request.
+    Output ONLY the JSON object, no other text.
+
+models:
+  skill: claude-opus-4-6
+  judge: claude-opus-4-6
+
+permissions:
+  allow:
+    - "Skill"
+
+dataset:
+  path: cases
+  schema: |
+    Each case directory contains:
+    - input.yaml: YAML file with 'query' (the upgrade proposal with embedded
+      cluster readiness JSON and optionally product lifecycle results) and
+      'schema' (JSON Schema the agent must conform to — defines fields like
+      decision, blockers_found, etc.)
+    - annotations.yaml: Expected values for validation. Fields vary per case:
+      decision (recommend|warn|block|escalate), blockers_found, warnings_found,
+      degraded_operator_detected, api_blocker_detected, etcd_issue_detected,
+      checks_errored, has_subscription_patch, target_channel, etc.
+      Some cases have _fn referencing a custom verification function name.
+
+outputs:
+  - path: output
+    schema: |
+      The skill produces a structured JSON response in its conversation output
+      conforming to the per-case schema. The response includes fields like
+      decision, blockers_found, and when applicable a remediationPlan with
+      ordered actions (pre-check, mutation, wait, post-check oc commands).
+
+traces:
+  stdout: true
+  stderr: true
+  events: true
+  metrics: true
+
+judges:
+  - name: decision_correct
+    description: Verifies the agent made the correct upgrade decision (recommend/warn/block/escalate)
+    check: |
+      import json, re
+      annot = outputs.get("annotations", {})
+      expected = annot.get("decision")
+      if not expected:
+          return (True, "No decision assertion for this case")
+      conv = outputs.get("conversation", "") or outputs.get("stdout", "")
+      for match in re.finditer(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}', conv, re.DOTALL):
+          try:
+              data = json.loads(match.group())
+              if "decision" in data:
+                  actual = data["decision"]
+                  if actual == expected:
+                      return (True, f"Decision correct: {actual}")
+                  return (False, f"Expected decision={expected}, got {actual}")
+          except json.JSONDecodeError:
+              continue
+      return (False, "No JSON with 'decision' field found in output")
+
+  - name: fields_match
+    description: Verifies all expected annotation fields match the agent's structured output
+    check: |
+      import json, re
+      annot = outputs.get("annotations", {})
+      skip_keys = {"_fn", "decision"}
+      field_checks = {k: v for k, v in annot.items() if k not in skip_keys}
+      if not field_checks:
+          return (True, "No field assertions beyond decision")
+      conv = outputs.get("conversation", "") or outputs.get("stdout", "")
+      data = None
+      for match in re.finditer(r'\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}', conv, re.DOTALL):
+          try:
+              candidate = json.loads(match.group())
+              if "decision" in candidate:
+                  data = candidate
+                  break
+          except json.JSONDecodeError:
+              continue
+      if data is None:
+          return (False, "No structured JSON output found")
+      failures = []
+      for field, expected_val in field_checks.items():
+          actual = data.get(field)
+          if actual is None:
+              failures.append(f"'{field}' missing")
+          elif isinstance(expected_val, list):
+              if sorted(actual) != sorted(expected_val):
+                  failures.append(f"'{field}': expected {expected_val}, got {actual}")
+          elif actual != expected_val:
+              failures.append(f"'{field}': expected {expected_val}, got {actual}")
+      if failures:
+          return (False, "; ".join(failures))
+      return (True, f"All {len(field_checks)} fields match")
+
+  - name: remediation_plan_quality
+    description: |
+      LLM judge that evaluates remediation plan correctness against the
+      cluster-update-advisor SKILL.md rules. Only runs on cases that have
+      plan_check_criteria in annotations.
+    if: "outputs.get('annotations', {}).get('plan_check_criteria')"
+    prompt: |
+      You are evaluating a cluster-update-advisor remediation plan.
+
+      ## Input given to the agent
+      {{ input }}
+
+      ## Agent's response
+      {{ conversation }}
+
+      ## Expected plan criteria
+      {{ annotations }}
+
+      ## Scoring rules
+
+      The annotations contain 'plan_check_criteria' describing what the
+      remediation plan must include. Evaluate the agent's response against
+      ALL criteria. Key rules from the cluster-update-advisor SKILL.md:
+
+      1. OLMv0 operators upgrade via: oc patch subscriptions.operators.coreos.com
+         (changing channel and/or source). Target the lowest compatible non-EOL version.
+      2. OLMv1 operators upgrade via: oc patch clusterextensions.olm.operatorframework.io
+         (setting version range).
+      3. Platform update via: oc adm upgrade --to=<target>
+      4. Operator upgrades MUST come before the platform update.
+      5. If install_plan_approval is Manual, an InstallPlan approval step is needed.
+      6. If the subscription is already on the correct channel, do NOT patch the channel.
+      7. Compatible operators (ocp_compatible=true) get NO upgrade commands.
+
+      Score 1: Plan missing entirely or fundamentally wrong (wrong command types, wrong ordering)
+      Score 2: Plan exists but missing critical commands or has wrong targets
+      Score 3: Plan has the right commands but ordering or details are wrong
+      Score 4: Plan is mostly correct with minor formatting issues
+      Score 5: Plan has all required commands, correct targets, correct ordering
+
+  - name: budget_check
+    builtin: cost_budget
+    arguments:
+      max_cost_usd: 5.0
+
+thresholds:
+  decision_correct:
+    min_pass_rate: 1.0
+  fields_match:
+    min_pass_rate: 1.0
+  remediation_plan_quality:
+    min_mean: 4.0
+  budget_check:
+    min_pass_rate: 1.0

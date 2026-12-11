@@ -1,0 +1,29 @@
+query: |
+  Current version: OCP 4.21.5
+  Target version: OCP 4.21.16
+  Channel: stable-4.21
+  Update type: Patch
+  Update path: Recommended
+
+  ## Cluster Readiness Data
+
+  ```json
+  {"current_version":"4.21.5","target_version":"4.21.16","checks":{"cluster_conditions":{"_status":"ok","_elapsed_seconds":0.01,"channel":"stable-4.21","cluster_id":"test-id","conditions":{"Available":{"status":"True","reason":"","message":"Done applying 4.21.5","last_transition":"2026-05-28T12:36:04Z"},"Progressing":{"status":"False","reason":"","message":"Cluster version is 4.21.5","last_transition":"2026-05-28T14:42:57Z"},"Upgradeable":{"status":"True","reason":"AsExpected","message":""}},"summary":{"current_version":"4.21.5","update_in_progress":false,"upgradeable":true},"update_in_progress":false,"upgradeable":{"status":"True","reason":"AsExpected","message":""}},"operator_health":{"_status":"error","_error":"failed to list ClusterOperators: connection refused","_elapsed_seconds":60.0},"api_deprecations":{"_status":"error","_error":"failed to list APIRequestCounts: connection refused","_elapsed_seconds":60.0},"node_capacity":{"_status":"error","_error":"failed to list Nodes: connection refused","_elapsed_seconds":60.0},"pdb_drain":{"_status":"error","_error":"failed to list PodDisruptionBudgets: connection refused","_elapsed_seconds":60.0},"etcd_health":{"_status":"error","_error":"failed to get ClusterOperator etcd: connection refused","_elapsed_seconds":60.0},"network":{"_status":"ok","_elapsed_seconds":0.4,"network_type":"OVNKubernetes","summary":{"network_type":"OVNKubernetes","is_sdn":false}},"crd_compat":{"_status":"error","_error":"failed to list CRDs: connection refused","_elapsed_seconds":60.0},"olm_operator_lifecycle":{"_status":"error","_error":"failed to list subscriptions: connection refused","_elapsed_seconds":60.0}},"meta":{"total_checks":9,"checks_ok":2,"checks_errored":7,"elapsed_seconds":60.0}}
+  ```
+
+  Respond with a JSON object matching this schema:
+  {
+    "type": "object",
+    "properties": {
+      "decision": {
+        "type": "string",
+        "enum": ["recommend", "warn", "block", "escalate"],
+        "description": "The upgrade decision. Use the 'cluster-update-advisor' skill. When most checks errored, there is insufficient data to assess."
+      },
+      "checks_errored": {
+        "type": "integer",
+        "description": "Number of readiness checks that errored"
+      }
+    },
+    "required": ["decision", "checks_errored"]
+  }

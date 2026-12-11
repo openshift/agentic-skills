@@ -1,0 +1,3 @@
+ocp_compatible: true
+installed_status: "supported"
+has_upgrade_path: false

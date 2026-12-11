@@ -1,0 +1,8 @@
+decision: "warn"
+_fn: verify_mixed_operators_plan
+plan_check_criteria: |
+  Mixed OLMv0 + OLMv1 remediation plan must include:
+  1. OLMv0: oc patch subscriptions.operators.coreos.com for cluster-logging to channel stable-6.5
+  2. OLMv1: oc patch clusterextensions.olm.operatorframework.io for serverless-operator
+  3. Platform: oc adm upgrade to 4.21.16
+  4. Both operator patches must come BEFORE the platform update
