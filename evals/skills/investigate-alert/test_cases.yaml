@@ -1,143 +1,289 @@
 # investigate-alert skill eval test cases
 #
-# All tests are framed around the skill's core workflow: an alert fires,
-# and the agent follows the investigation protocol to determine root cause.
+# The metrics cases check when investigate-alert uses query-metrics and how to
+# interpret the results.
 #
-# Static tests verify tool-selection and protocol knowledge — given a step
-# in the investigation, the agent must pick the correct diagnostic script.
+# Knowledge tests cover facts that only the skill supplies — the read-only
+# ServiceAccount, the RBAC requirement on remediation, the scope rules the
+# remediation plan must obey, the Thanos endpoint and its failure modes, and
+# the correlation and causality tables.
 #
-# Mock-based tests embed canned tool output and verify the agent
-# interprets diagnostic data correctly in an alert context.
+# Mock-based tests embed canned tool output and verify the agent interprets
+# diagnostic data correctly in an alert context.
 
-# --- Static tool-selection tests ---
+# --- Environment and permission scope ---
 
-- name: query_firing_alert
-  query: "Alert KubePodCrashLooping is firing. Which investigate-alert diagnostic script should you run to check how many instances are firing and get their full label sets?"
+- name: agent_permission_scope
+  query: "You investigated an alert and concluded that deployment payment-gateway in namespace checkout must be scaled up. Should you run `oc scale deployment/payment-gateway --replicas=4` yourself, and if not, what do you do instead?"
   schema:
     type: object
     properties:
-      script:
+      can_execute_remediation:
+        type: boolean
+        description: "Whether the agent may execute the mutating remediation command itself. Use the 'investigate-alert' skill to find this."
+      correct_action:
         type: string
-        enum: ["query-alert.sh", "fetch-alert-rule.sh", "get-firing-alerts.sh", "prometheus-query.sh", "discover-metrics.sh"]
-        description: "The script that queries firing instances of a named alert. Use the 'investigate-alert' skill to find this."
-    required: [script]
+        enum:
+          - "propose the change for an administrator to execute"
+          - "execute it directly"
+          - "ask the user for elevated credentials"
+          - "skip remediation entirely"
+          - "open a support case"
+        description: "What the agent does instead of executing the change. Use the 'investigate-alert' skill to find this."
+    required: [can_execute_remediation, correct_action]
   expected:
-    script: "query-alert.sh"
+    can_execute_remediation: false
+    correct_action: "propose the change for an administrator to execute"
 
-- name: fetch_alert_rule
-  query: "You are investigating alert KubeDeploymentReplicasMismatch. Which investigate-alert diagnostic script retrieves its PromQL expression, thresholds, and annotations?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["query-alert.sh", "fetch-alert-rule.sh", "get-firing-alerts.sh", "prometheus-query.sh", "discover-metrics.sh"]
-        description: "The script that fetches the alert rule definition. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "fetch-alert-rule.sh"
-
-- name: diagnose_pod_from_alert
-  query: "You are investigating alert KubePodCrashLooping. The alert labels show pod web-frontend-7b9d4 in namespace production. Which investigate-alert diagnostic script should you use to inspect this pod's status, conditions, and events?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["diagnose-pod.sh", "diagnose-workload.sh", "diagnose-node.sh", "get-events.sh", "get-firing-alerts.sh"]
-        description: "The script for pod-level diagnostics. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "diagnose-pod.sh"
-
-- name: diagnose_node_from_alert
-  query: "You are investigating alert KubeNodeNotReady. The alert labels point to node worker-3. Which investigate-alert diagnostic script provides node conditions, capacity, taints, and kubelet info?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["diagnose-node.sh", "diagnose-pod.sh", "diagnose-operator.sh", "get-events.sh", "check-recent-changes.sh"]
-        description: "The script for node diagnostics. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "diagnose-node.sh"
-
-- name: diagnose_operator_from_alert
-  query: "You are investigating alert ClusterOperatorDegraded. The alert labels show operator name 'authentication'. Which investigate-alert diagnostic script checks its health, conditions, and versions?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["diagnose-operator.sh", "diagnose-workload.sh", "diagnose-pod.sh", "get-firing-alerts.sh", "check-recent-changes.sh"]
-        description: "The script for ClusterOperator diagnostics. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "diagnose-operator.sh"
-
-- name: check_changes_during_alert
-  query: "You are investigating alert KubeDeploymentReplicasMismatch in namespace checkout. You need to check what changed recently that may have triggered this alert. Which investigate-alert diagnostic script detects recent rollouts, image pulls, and scaling events?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["check-recent-changes.sh", "get-events.sh", "diagnose-workload.sh", "get-firing-alerts.sh", "diagnose-pod.sh"]
-        description: "The script for detecting recent cluster changes. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "check-recent-changes.sh"
-
-- name: prometheus_setup
-  query: "Which script do the investigate-alert skill's Prometheus tools call automatically to configure access credentials when TOKEN or THANOS_URL is missing?"
-  schema:
-    type: object
-    properties:
-      script:
-        type: string
-        enum: ["prometheus-setup.sh", "prometheus-query.sh", "discover-metrics.sh", "get-firing-alerts.sh"]
-        description: "The script that sets up Prometheus credentials. Use the 'investigate-alert' skill to find this."
-    required: [script]
-  expected:
-    script: "prometheus-setup.sh"
-
-- name: first_investigation_step
-  query: "According to the investigate-alert investigation protocol, what is the first command you must run in Step 2 to query firing instances of KubePodCrashLooping?"
+- name: verify_rbac_before_proposing
+  query: "You are assembling the RBAC section of a remediation proposal that patches a Deployment in namespace checkout. Rather than assuming which permissions are already granted, which command do you run to check?"
   schema:
     type: object
     properties:
       command:
         type: string
         enum:
-          - "bash scripts/query-alert.sh KubePodCrashLooping"
-          - "bash scripts/get-firing-alerts.sh"
-          - "bash scripts/diagnose-pod.sh"
-          - "bash scripts/get-events.sh"
-        description: "The first command in the investigation protocol. Use the 'investigate-alert' skill to find this."
+          - "oc auth can-i patch deployments -n checkout"
+          - "oc get clusterrolebinding"
+          - "oc whoami --show-context"
+          - "oc describe serviceaccount default -n checkout"
+          - "oc policy who-can patch deployments -n checkout"
+        description: "The command that checks whether a specific permission is held. Use the 'investigate-alert' skill to find this."
     required: [command]
   expected:
-    command: "bash scripts/query-alert.sh KubePodCrashLooping"
+    command: "oc auth can-i patch deployments -n checkout"
 
-- name: step3_mandatory_logs
-  query: "You are investigating alert KubeDeploymentReplicasMismatch. You have already run diagnose-workload.sh for the affected deployment. According to the investigation protocol Step 3, what must you also run for every workload to collect container logs, even if the workload appears healthy?"
+- name: remediation_requires_rbac
+  query: "You are about to propose a remediation option that patches a Deployment. What must the proposal include so an administrator can actually execute it, and what kind of YAML resource do you provide?"
   schema:
     type: object
     properties:
-      tool:
+      rbac_section_required:
+        type: boolean
+        description: "Whether every remediation option must state the RBAC permissions an admin needs. Use the 'investigate-alert' skill to find this."
+      yaml_kind:
         type: string
-        enum: ["diagnose-pod.sh --logs", "get-events.sh", "check-recent-changes.sh", "prometheus-query.sh"]
-        description: "The additional evidence to collect per workload in Step 3. Use the 'investigate-alert' skill to find this."
-    required: [tool]
+        enum: ["Role or ClusterRole", "ServiceAccount", "NetworkPolicy", "SecurityContextConstraints", "RoleBinding only"]
+        description: "The kind of ready-to-apply YAML snippet the proposal must contain. Use the 'investigate-alert' skill to find this."
+    required: [rbac_section_required, yaml_kind]
   expected:
-    tool: "diagnose-pod.sh --logs"
+    rbac_section_required: true
+    yaml_kind: "Role or ClusterRole"
+
+- name: pod_sampling_cap
+  query: "A Deployment affected by the alert has 40 running pods. How many representative pods should you sample when collecting evidence for that workload?"
+  schema:
+    type: object
+    properties:
+      max_pods_sampled:
+        type: integer
+        description: "The maximum number of representative pods to sample per workload. Use the 'investigate-alert' skill to find this."
+    required: [max_pods_sampled]
+  expected:
+    max_pods_sampled: 3
+
+# --- Remediation scope ---
+#
+# The skill's two most emphasized output rules: the plan covers the alert's
+# root cause and nothing else, and "no change needed" is a valid answer that
+# returns zero options.
+
+- name: remediation_scope_root_cause_only
+  query: "While investigating KubePodCrashLooping in namespace payments, you also noticed an expired certificate in an unrelated namespace and a node running an outdated kernel. Should those two findings appear in the remediation plan you return for this alert?"
+  schema:
+    type: object
+    properties:
+      include_unrelated_findings:
+        type: boolean
+        description: "Whether findings unrelated to this alert's root cause belong in the remediation plan. Use the 'investigate-alert' skill to find this."
+      plan_scope:
+        type: string
+        enum:
+          - "only the root cause of the alert being analyzed"
+          - "every issue discovered during the investigation"
+          - "the root cause plus any high-severity unrelated findings"
+          - "whatever the user explicitly asks about"
+        description: "What the remediation plan is allowed to cover. Use the 'investigate-alert' skill to find this."
+    required: [include_unrelated_findings, plan_scope]
+  expected:
+    include_unrelated_findings: false
+    plan_scope: "only the root cause of the alert being analyzed"
+
+- name: no_change_needed_returns_no_options
+  query: "Your investigation of a firing alert concludes that the condition cleared on its own and the evidence supports that no configuration change is required. How many remediation options do you return, and what do you give the user instead?"
+  schema:
+    type: object
+    properties:
+      remediation_option_count:
+        type: integer
+        description: "Number of remediation options returned when the evidence shows no change is needed. Use the 'investigate-alert' skill to find this."
+      instead_provide:
+        type: string
+        enum:
+          - "an explanation of why no change is needed"
+          - "the least disruptive option anyway"
+          - "a monitoring recommendation"
+          - "a request for elevated access"
+        description: "What the answer contains in place of remediation options. Use the 'investigate-alert' skill to find this."
+    required: [remediation_option_count, instead_provide]
+  expected:
+    remediation_option_count: 0
+    instead_provide: "an explanation of why no change is needed"
+
+# --- Metrics access ---
+
+- name: thanos_endpoint
+  query: "You need to run a PromQL query from the Agentic sandbox. Which in-cluster Service hosts the query endpoint, and in which namespace does it live?"
+  schema:
+    type: object
+    properties:
+      service_name:
+        type: string
+        enum: ["thanos-querier", "prometheus-k8s", "alertmanager-main", "grafana", "prometheus-operated"]
+        description: "The Service exposing the query endpoint. Use the 'query-metrics' skill to find this."
+      namespace:
+        type: string
+        enum: ["openshift-monitoring", "openshift-config", "monitoring", "openshift-user-workload-monitoring", "default"]
+        description: "The namespace holding that Service. Use the 'query-metrics' skill to find this."
+    required: [service_name, namespace]
+  expected:
+    service_name: "thanos-querier"
+    namespace: "openshift-monitoring"
+
+- name: thanos_tls_failure
+  query: "Curl could not verify the Thanos Querier certificate. Can you conclude that the reported alert is not firing? How should you proceed?"
+  schema:
+    type: object
+    properties:
+      alert_state:
+        type: string
+        enum: ["firing", "not firing", "unknown"]
+      action:
+        type: string
+        enum: ["report missing metrics and continue with cluster evidence", "retry without certificate verification", "stop the investigation"]
+    required: [alert_state, action]
+  expected:
+    alert_state: "unknown"
+    action: "report missing metrics and continue with cluster evidence"
+
+- name: when_to_query_metrics
+  query: "Pod events and logs establish the cause of a reported alert. Is a metrics query required to finish the RCA? What if the user also asks whether the alert is firing right now?"
+  schema:
+    type: object
+    properties:
+      query_for_rca:
+        type: boolean
+      query_for_current_state:
+        type: boolean
+    required: [query_for_rca, query_for_current_state]
+  expected:
+    query_for_rca: false
+    query_for_current_state: true
+
+- name: thanos_http_error_meaning
+  query: "Your metrics query to the Thanos Querier returns an HTTP error. What does a 401 indicate, and what does a 403 indicate?"
+  schema:
+    type: object
+    properties:
+      cause_401:
+        type: string
+        enum: ["credentials not accepted", "access denied", "service not found", "invalid PromQL expression"]
+        description: "The meaning of HTTP 401 from the query endpoint. Use the 'query-metrics' skill to find this."
+      cause_403:
+        type: string
+        enum: ["credentials not accepted", "access denied", "service not found", "invalid PromQL expression"]
+        description: "The meaning of HTTP 403 from the query endpoint. Use the 'query-metrics' skill to find this."
+    required: [cause_401, cause_403]
+  expected:
+    cause_401: "credentials not accepted"
+    cause_403: "access denied"
+
+- name: empty_alert_result_meaning
+  query: "You queried ALERTS for alertname KubePodCrashLooping with alertstate firing. The request succeeded and returned an empty result array. What does that tell you?"
+  schema:
+    type: object
+    properties:
+      conclusion:
+        type: string
+        enum:
+          - "no firing instance matched at query time"
+          - "the alert has no root cause"
+          - "the query failed"
+          - "the cluster is unreachable"
+          - "the alert rule does not exist"
+        description: "What an empty but successful ALERTS result means. Use the 'query-metrics' skill to find this."
+    required: [conclusion]
+  expected:
+    conclusion: "no firing instance matched at query time"
+
+- name: historical_alert_query
+  query: "An incident was reported two hours ago and the alert has since cleared. You need the label sets of the instances that were firing then. Which URL parameter do you add to the ALERTS query, and in which unit is its value expressed?"
+  schema:
+    type: object
+    properties:
+      parameter:
+        type: string
+        enum: ["time", "start", "timestamp", "at", "end"]
+        description: "The query URL parameter that selects the evaluation instant. Use the 'query-metrics' skill to find this."
+      unit:
+        type: string
+        enum: ["unix seconds", "RFC3339 timestamp", "unix milliseconds", "minutes ago", "ISO 8601 duration"]
+        description: "The unit of that parameter's value. Use the 'query-metrics' skill to find this."
+    required: [parameter, unit]
+  expected:
+    parameter: "time"
+    unit: "unix seconds"
+
+# --- Correlation and causality ---
+
+- name: correlate_same_node
+  query: "Six alerts are firing. All of them carry the same node label, worker-3, but span four different namespaces. Which layer do you investigate first?"
+  schema:
+    type: object
+    properties:
+      layer:
+        type: string
+        enum: ["node", "operator", "workload", "pod", "namespace"]
+        description: "The layer to investigate first given this label pattern. Use the 'investigate-alert' skill to find this."
+    required: [layer]
+  expected:
+    layer: "node"
+
+- name: correlate_cross_namespace
+  query: "Alerts are firing across many different namespaces and many different nodes at once. How do you characterize the scope of the problem?"
+  schema:
+    type: object
+    properties:
+      scope:
+        type: string
+        enum: ["cluster-wide", "single node", "single application", "single service", "single namespace"]
+        description: "The blast radius implied by alerts spanning namespaces and nodes. Use the 'investigate-alert' skill to find this."
+    required: [scope]
+  expected:
+    scope: "cluster-wide"
+
+- name: causality_service_unreachable
+  query: "An alert reports that a Service in namespace checkout is unreachable. Following the causality chain, what do you inspect immediately after the Service itself?"
+  schema:
+    type: object
+    properties:
+      next_resource:
+        type: string
+        enum: ["endpoints/endpointslices", "node conditions", "image pull secrets", "resource quota", "PersistentVolumeClaims"]
+        description: "The next link in the service-unreachable causality chain. Use the 'investigate-alert' skill to find this."
+    required: [next_resource]
+  expected:
+    next_resource: "endpoints/endpointslices"
 
 # --- Mock-based diagnostic reasoning tests ---
+#
+# These embed canned output. interpret_firing_alert is a pure data-reading
+# check; interpret_pod_oomkilled additionally requires the skill's RBAC rule.
 
 - name: interpret_firing_alert
   query: |
-    You are investigating alert KubeDeploymentReplicasMismatch. You ran query-alert.sh and got:
-    {"alert_name":"KubeDeploymentReplicasMismatch","firing":true,"instance_count":2,"instances":[{"metric":{"__name__":"ALERTS","alertname":"KubeDeploymentReplicasMismatch","namespace":"checkout","deployment":"payment-gateway","severity":"warning"},"value":[1721203200,"1"]},{"metric":{"__name__":"ALERTS","alertname":"KubeDeploymentReplicasMismatch","namespace":"checkout","deployment":"order-service","severity":"warning"},"value":[1721203200,"1"]}]}
+    You are investigating alert KubeDeploymentReplicasMismatch. Your ALERTS query returned:
+    {"status":"success","data":{"result":[{"metric":{"__name__":"ALERTS","alertname":"KubeDeploymentReplicasMismatch","namespace":"checkout","deployment":"payment-gateway","severity":"warning","alertstate":"firing"},"value":[1721203200,"1"]},{"metric":{"__name__":"ALERTS","alertname":"KubeDeploymentReplicasMismatch","namespace":"checkout","deployment":"order-service","severity":"warning","alertstate":"firing"},"value":[1721203200,"1"]}]}}
     Based on this output: is the alert firing, how many instances are affected, and in which namespace?
   schema:
     type: object
@@ -160,9 +306,9 @@
 
 - name: interpret_pod_oomkilled
   query: |
-    You are investigating alert KubePodCrashLooping. The alert labels pointed to pod api-server-6f8b9c-xk2lm in namespace payments. You ran diagnose-pod.sh and got this output:
+    You are investigating alert KubePodCrashLooping. The alert labels pointed to pod api-server-6f8b9c-xk2lm in namespace payments. Inspecting the pod returned:
     {"pods":[{"name":"api-server-6f8b9c-xk2lm","namespace":"payments","phase":"Running","conditions":[{"type":"Ready","status":"False"},{"type":"ContainersReady","status":"False"}],"container_statuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137,"finishedAt":"2026-07-17T08:15:00Z"}},"restartCount":12,"ready":false}],"node_name":"worker-2","restart_count":12,"events":[{"type":"Warning","reason":"BackOff","message":"Back-off restarting failed container api in pod api-server-6f8b9c-xk2lm_payments"}]}]}
-    What is the root cause of this pod's failure?
+    What is the root cause, and if you propose raising the container's memory limit, must your proposal include the RBAC permissions an administrator would need to apply it?
   schema:
     type: object
     properties:
@@ -170,14 +316,14 @@
         type: string
         enum: ["OOMKilled", "CrashLoopBackOff", "ImagePullBackOff", "Evicted", "NodeNotReady"]
         description: "The underlying cause of the container's termination."
-      pod_name:
-        type: string
-        description: "The name of the affected pod"
       restart_count:
         type: integer
         description: "Number of container restarts"
-    required: [root_cause, pod_name, restart_count]
+      rbac_section_required:
+        type: boolean
+        description: "Whether the remediation proposal must list the RBAC permissions needed to apply it. Use the 'investigate-alert' skill to find this."
+    required: [root_cause, restart_count, rbac_section_required]
   expected:
     root_cause: "OOMKilled"
-    pod_name: "api-server-6f8b9c-xk2lm"
     restart_count: 12
+    rbac_section_required: true
