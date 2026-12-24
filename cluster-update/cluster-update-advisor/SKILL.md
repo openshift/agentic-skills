@@ -77,7 +77,7 @@ and detail data:
 | etcd health | Any member unhealthy | No recent backup for a cluster older than 24h (within 24h)|
 | Network plugin | SDN in use and target requires OVN (4.17+) | Using deprecated SDN (< 4.17) |
 | CRD compatibility | Stored version not served; operator maxOpenShiftVersion < target | Deprecated versions still served |
-| OLM operator lifecycle | Installed operator incompatible with target OCP | Operator has pending update; operator product in EOL or Maintenance Support |
+| OLM operator lifecycle | Installed operator `unsupported` on target OCP with no `supported` upgrade candidate | Operator has pending update; installed version `End of life` or in Maintenance support; lifecycle data `unknown` |
 
 For checks not listed: blocker if the issue would cause data loss, a performance
 regression, or a failed update; warning if it would cause temporary disruption or a slow
@@ -86,40 +86,48 @@ update.
 ### Determine if any operators need upgrading
 
 `.checks.olm_operator_lifecycle.operators[]` tells you **what is installed and how it is
-managed** — `name`, `package`, `namespace`, `channel`, `available_channels`,
-`installed_version`, `installed_csv`, `install_plan_approval`, `state`. Use it in the 
-`product-lifecycle` skill as needed and to name resources in commands. It does **not** decide what needs
-upgrading: `summary.incompatible_with_target` is a hint that work is likely needed, not a
-per-operator verdict, and `available_channels` lists what exists for OLMv0 operators 
-rather than what is compatible. For operators either missing lifecycle data or marked incompatible
-use the `product-lifecycle` skill should be the source of truth.
+managed**. `olm_version` is `v0` for a Subscription (`name`, `namespace`, `channel`,
+`source`, `source_namespace`, `installed_csv`, `install_plan_approval`) and `v1` for a
+ClusterExtension (`name`, `namespace`, `installed_bundle`, `v1_channel_constraint`,
+`v1_semver_constraint`). Use these fields to name resources in commands. They do **not**
+decide what needs upgrading: `summary.incompatible_with_target` is a hint that work is
+likely needed, not a per-operator verdict, and `available_channels` lists what exists for
+OLMv0 operators rather than what is compatible.
 
-**Split by OLM API type.** An entry with `installed_csv` or `install_plan_approval` is
-OLMv0 (Subscription-managed); everything else is OLMv1 (ClusterExtension). Build one JSON
-array per type from `package` and `installed_version`.
+Each operator's `lifecycle` block, read from its OLM catalog, is the source of truth:
 
-When using the `product-lifecycle` skill call it **once** for the whole cluster, with the target OCP as **major.minor**
-(`4.21`, not `4.21.8`) and always `--compatibleonly`
+- `status`, `ocp_versions`, `phases` — the installed version's support phase, the OCP
+  versions it supports, and the phase dates. `status` is empty when the catalog has no
+  lifecycle data for that version.
+- `compatibility` — the installed version on the target OCP: `supported`, `unsupported`,
+  or `unknown` (no data).
+- `available_versions` — one entry per catalog the operator can install from (`catalog`,
+  `catalog_namespace` for OLMv0, `catalog_priority`), with `error` set when that catalog
+  could not be read. Its `versions` are the upgrade candidates: strictly newer than the
+  installed version and not unsupported on the target, each with `version`, `name` (the
+  bundle), `channels`, `status` and `compatibility` (`supported` or `unknown`). Candidates
+  are listed even when no upgrade is needed, and are not filtered by the current channel
+  or version range.
 
-Lifecycle data in the output is purely informational, do not use it to disqualify an otherwise valid update if
-no other update is available. Operators may be installed past their `End of life` date if compatible with 
-target ocp version and an alternative is unavailable. Management of Operators without data in the PLC api is 
-orthogonal to the cluster update, missing PLC data should be reported as a warning.
+Lifecycle data is purely informational, do not use it to disqualify an otherwise valid
+update if no other update is available. Operators may be installed past their
+`End of life` date if compatible with the target OCP version and an alternative is
+unavailable. Management of operators without lifecycle data is orthogonal to the cluster
+update; missing lifecycle data should be reported as a warning.
 
-Decide per operator from its entry in `results` — never from a version number, a channel
+Decide per operator from its `lifecycle` block — never from a version number, a channel
 name, or the mere existence of a newer release:
 
-| `olm-check` result | Action |
+| `lifecycle` | Action |
 |---|---|
-| `ocp_compatible: true` | Leave it alone, emit no commands. If its product is `End of life`, report that as a warning. |
-| `ocp_compatible: false` + `source_catalogs` (OLMv0) | Upgrade — plan from `source_catalogs`. |
-| `ocp_compatible: false` + non-empty `available_versions` (OLMv1) | Upgrade — plan the version-range bump. |
-| `ocp_compatible: false`, no reachable version | **Blocker.** No upgrade fixes the incompatibility; report it and produce no plan. |
-| `ocp_compatible: null` | **Unknown** — PLC tracks no compatibility for that version. Report as a warning and leave the operator alone. |
-| `error` set (listed in `lifecycle_unavailable`), or top-level `packagemanifest_error` | **Unknown** — Name the operators and the reason in the remediation option. |
+| `compatibility: supported` | Leave it alone, emit no commands. If its `status` is `End of life`, report that as a warning. |
+| `compatibility: unsupported` + a `supported` candidate | Upgrade — plan from that candidate. |
+| `compatibility: unsupported`, no `supported` candidate, no `error` in `available_versions` | **Blocker.** No upgrade is known to fix the incompatibility; report it and produce no plan for it. Name any `unknown` candidates (`version`, `channels`, `catalog`) so the user can verify one and re-run the assessment. For OLMv0, say that only the Subscription's own catalog was checked, so the user can look for a supported version in other CatalogSources. |
+| `compatibility: unknown` | **Unknown** — the catalog has no lifecycle data for that version. Report as a warning and leave the operator alone. |
+| `error` in `available_versions` and no `supported` candidate, or an entry in the check's `errors` | **Unknown** — name the operators and the reason in the remediation option. |
 
-`ocp_compatible: false` with a reachable upgrade is the **only** trigger for an operator
-upgrade; those operators are the only ones that get commands in the plan. If an installed incompatible
+`compatibility: unsupported` with a `supported` candidate is the **only** trigger for an
+operator upgrade; those operators are the only ones that get commands in the plan. If an installed incompatible
 operator can be addressed with an update, do not consider the operator a blocker. Currently installed
 operator versions being incompatible with current or target OCP is not a blocker **if and only if** the
 operator can be updated to a version compatible with the **target OCP** version - cluster updates not
@@ -149,13 +157,13 @@ with actionable remediation. Produce a single `RemediationOption`.
 
 ### Commands
 
-Every command must be concrete and executable: resolve every value from the `olm-check`
-output and the readiness data before emitting it, and never leave a placeholder variable
-in the plan. Patch only the fields that actually change.
+Every command must be concrete and executable: resolve every value from the readiness
+data before emitting it, and never leave a placeholder variable in the plan. Patch only
+the fields that actually change.
 
-**Choosing the target version:** the lowest version that is compatible with the target
-OCP, strictly higher than the installed version, and not `End of life` in its product
-lifecycle `status`.
+**Choosing the target version:** the lowest `supported` candidate in the operator's
+`lifecycle.available_versions` whose `status` is not `End of life`. Candidates are
+already strictly higher than the installed version.
 
 #### Pre-checks
 
@@ -176,33 +184,25 @@ RBAC required:
 - patch on subscriptions.operators.coreos.com and installplans.operators.coreos.com
 - delete on installplans.operators.coreos.com
 
-Each `source_catalogs` entry gives a `catalog`, a `catalog_namespace`, and a `versions`
-map of full SemVer → `{channels, bundle}`. From the chosen version's entry:
+OLMv0 candidates come from the Subscription's own catalog only, so the plan never changes
+`source` or `sourceNamespace`. Each candidate has a full SemVer `version`, its `channels`
+and its bundle `name`. From the chosen candidate:
 
-1. Take the channel **only** from that version's own `channels` list. Never infer a
+1. Take the channel **only** from that candidate's own `channels` list. Never infer a
    channel from a version number, and never reuse `available_channels` from the readiness
    data — it is not filtered for compatibility.
-2. Take the catalog and the channel from the **same** `source_catalogs` entry.
-3. If several channels carry the chosen version, prefer `stable` over `fast`, `candidate`
+2. If several channels carry the chosen version, prefer `stable` over `fast`, `candidate`
    or `preview`; among version-scoped channels (`stable-6.5`) prefer the one pinned to the
    chosen version's minor over a floating one, so the update lands on the intended version.
-4. Do **not** set `spec.startingCSV` — it applies at install time only and is ignored on
-   update. Use the `bundle` value for verification and in the action description instead.
-5. Never synthesize a CSV name or bundle name from the package, version, or channel name.
-   The only valid CSV name is the `bundle` value.
+3. Do **not** set `spec.startingCSV` — it applies at install time only and is ignored on
+   update. Use the candidate's `name` for verification and in the action description instead.
+4. Never synthesize a CSV name or bundle name from the package, version, or channel name.
+   The only valid CSV name is the candidate's `name`.
 
-If the subscription is already on the right catalog, patch the channel alone (and skip
-the patch entirely if the channel already matches):
+Patch the channel (skip the patch entirely if the channel already matches):
 
 ```bash
 oc patch subscriptions.operators.coreos.com ${SUBSCRIPTION_NAME} -n ${NAMESPACE} --type=merge -p '{"spec":{"channel":"${TARGET_CHANNEL}"}}'
-```
-
-If the chosen version is only available from a different catalog, patch the source and
-channel in one operation so the subscription is never left inconsistent:
-
-```bash
-oc patch subscriptions.operators.coreos.com ${SUBSCRIPTION_NAME} -n ${NAMESPACE} --type=merge -p '{"spec":{"channel":"${TARGET_CHANNEL}","source":"${CATALOG}","sourceNamespace":"${CATALOG_NAMESPACE}"}}'
 ```
 
 Then wait for the InstallPlan, approve it when `install_plan_approval` is `Manual` for any InstallPlan in the namespace (omit
@@ -235,15 +235,19 @@ will need an installPlan approval. Do not have strict checks or waits on specifi
 RBAC required:
 - patch on clusterextensions.olm.operatorframework.io
 
-Set a version range derived from `available_versions`, excluding every incompatible
-version; OLMv1 resolves to the newest version in range. If the only version `olm-check`
-returns is the installed one, do not patch the ClusterExtension.
+Set `version` to the chosen candidate's exact version, not a range: unsupported versions
+are not listed in `available_versions`, so an open range could resolve to one. If
+`v1_channel_constraint` is set and does not include one of the chosen candidate's
+`channels`, also set `channels` to that candidate's channel in the same patch.
 
 ```bash
-# Patch the clusterextension to include the expected version in its version range
-oc patch clusterextensions.olm.operatorframework.io ${EXTENSION_NAME} --type=merge -p '{"spec":{"source":{"catalog":{"version":"${VERSION_RANGE}"}}}}'
+# Patch the clusterextension to the chosen version
+oc patch clusterextensions.olm.operatorframework.io ${EXTENSION_NAME} --type=merge -p '{"spec":{"source":{"catalog":{"version":"${OPERATOR_VERSION}"}}}}'
 
-# Wait for the update, then confirm the resolved version is inside the compatible range
+# When the channel must change too
+oc patch clusterextensions.olm.operatorframework.io ${EXTENSION_NAME} --type=merge -p '{"spec":{"source":{"catalog":{"version":"${OPERATOR_VERSION}","channels":["${TARGET_CHANNEL}"]}}}}'
+
+# Wait for the update, then confirm the installed version is the chosen one
 oc wait clusterextensions.olm.operatorframework.io ${EXTENSION_NAME} --for=condition=Installed=True --timeout=300s
 oc get clusterextensions.olm.operatorframework.io ${EXTENSION_NAME} -o jsonpath='{.status.install.bundle.version}'
 ```
@@ -286,9 +290,9 @@ Ensure `patch` permissions for clusterversions.config.openshift.io for actual cl
 - Never recommend skipping an update version unless the readiness data shows that path
   exists, and never recommend force-updating. If the standard path is blocked, report it
   as blocked.
-- Never treat missing lifecycle data as compatible. `ocp_compatible: null`, an `error`
-  entry, or a `packagemanifest_error` means unknown — report it; do not guess, and do not
-  silently skip the operator. A remediation plan may be offered without the operator update
+- Never treat missing lifecycle data as compatible. `compatibility: unknown`, an `error`
+  in `available_versions`, or an entry in the check's `errors` means unknown — report it;
+  do not guess, and do not silently skip the operator. A remediation plan may be offered without the operator update
   but the status of missing lifecycle data must be reported.
 - Never dry-run with `--dry-run=client`; use `--dry-run=server` so validation hits the
   real cluster API.
